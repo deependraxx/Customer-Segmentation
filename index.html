@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Customer Segmentation Dashboard</title>
+    <meta
+      name="description"
+      content="Interactive K-Means++ customer segmentation dashboard with live clustering, Elbow/Silhouette diagnostics, persona profiles, CSV upload, and real-time classification."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("cs-theme");
+          var theme =
+            saved === "dark" || saved === "light"
+              ? saved
+              : window.matchMedia &&
+                window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+          document.documentElement.setAttribute("data-theme", theme);
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">CS</div>
+          <div>
+            <h1 class="brand-title">Customer Segmentation</h1>
+            <p class="brand-sub" id="dataset-badge">Loading dataset…</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="btn btn-secondary" for="csv-upload" title="Upload a CSV with CustomerID, Gender, Age, Annual Income (k$), Spending Score (1-100)">
+            Upload CSV
+          </label>
+          <input id="csv-upload" type="file" accept=".csv,text/csv" hidden />
+          <button id="export-csv" type="button" class="btn btn-secondary">
+            Export CSV
+          </button>
+          <button
+            id="theme-toggle"
+            type="button"
+            class="icon-btn"
+            aria-label="Toggle light and dark theme"
+            title="Toggle theme"
+          >
+            <span id="theme-icon">☾</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <!-- KPI strip -->
+      <section class="kpi-grid" aria-label="Key metrics">
+        <article class="kpi-card">
+          <span class="kpi-label">Customers</span>
+          <strong class="kpi-value" id="kpi-count">—</strong>
+          <span class="kpi-meta" id="kpi-count-meta">Total records</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Avg. Annual Income</span>
+          <strong class="kpi-value" id="kpi-income">—</strong>
+          <span class="kpi-meta" id="kpi-income-meta">k$ per year</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Avg. Spending Score</span>
+          <strong class="kpi-value" id="kpi-score">—</strong>
+          <span class="kpi-meta" id="kpi-score-meta">Scale 1–100</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Silhouette Score</span>
+          <strong class="kpi-value" id="kpi-silhouette">—</strong>
+          <span class="kpi-meta" id="kpi-sil-meta">Cluster separation</span>
+        </article>
+      </section>
+
+      <!-- Controls -->
+      <section class="toolbar" aria-label="Dashboard controls">
+        <div class="control-group">
+          <span class="control-label">Clusters (K)</span>
+          <div class="pill-group" id="k-selector" role="group" aria-label="Number of clusters"></div>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="axis-select">Chart Axes</label>
+          <select id="axis-select" class="select">
+            <option value="income-score">Annual Income vs Spending Score</option>
+            <option value="age-score">Age vs Spending Score</option>
+            <option value="age-income">Age vs Annual Income</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="feature-select">Clustering Features</label>
+          <select id="feature-select" class="select">
+            <option value="2d">Income + Spending Score (2D)</option>
+            <option value="3d">Age + Income + Score (3D)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Gender</span>
+          <div class="pill-group" id="gender-filter" role="group" aria-label="Filter by gender">
+            <button type="button" class="pill is-active" data-gender="All">All</button>
+            <button type="button" class="pill" data-gender="Female">Female</button>
+            <button type="button" class="pill" data-gender="Male">Male</button>
+          </div>
+        </div>
+
+        <button id="reset-filters" type="button" class="btn btn-ghost" hidden>
+          Clear segment filter
+        </button>
+      </section>
+
+      <div id="status-banner" class="status-banner" role="status" hidden></div>
+
+      <!-- Primary charts -->
+      <section class="charts-grid">
+        <article class="panel panel-wide">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title" id="scatter-title">Income vs Spending Score</h2>
+              <p class="panel-sub">Click a segment pill below or hover any customer point for details. Crosshairs (+) mark cluster centroids.</p>
+            </div>
+            <div class="legend-inline" id="scatter-legend"></div>
+          </div>
+          <div class="chart-wrap">
+            <svg id="scatter-chart" viewBox="0 0 760 410" role="img" aria-label="Customer clusters scatter plot"></svg>
+            <div id="tooltip" class="tooltip" hidden></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Model Diagnostics</h2>
+              <p class="panel-sub">Click any K point to switch clusters instantly.</p>
+            </div>
+          </div>
+
+          <div class="mini-chart-block">
+            <div class="mini-chart-head">
+              <span>Elbow Curve (Inertia / WCSS)</span>
+              <span class="mono" id="inertia-readout">—</span>
+            </div>
+            <svg id="elbow-chart" viewBox="0 0 360 150" role="img" aria-label="K-Means Elbow Curve"></svg>
+          </div>
+
+          <div class="mini-chart-block">
+            <div class="mini-chart-head">
+              <span>Silhouette Score by K</span>
+              <span class="mono" id="best-k-readout">—</span>
+            </div>
+            <svg id="silhouette-chart" viewBox="0 0 360 150" role="img" aria-label="Silhouette score chart"></svg>
+          </div>
+        </article>
+      </section>
+
+      <!-- Segment persona cards -->
+      <section class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Segment Profiles</h2>
+            <p class="section-sub">Auto-labeled from each cluster centroid. Click any card to filter the dashboard.</p>
+          </div>
+        </div>
+        <div id="persona-grid" class="persona-grid"></div>
+      </section>
+
+      <!-- Classifier + Explorer -->
+      <section class="bottom-grid">
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Predict Customer Segment</h2>
+              <p class="panel-sub">Assign a hypothetical customer to the nearest centroid in real time.</p>
+            </div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="pred-age">Age</label>
+              <span class="mono" id="pred-age-val">32 yrs</span>
+            </div>
+            <input id="pred-age" type="range" min="18" max="75" value="32" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="pred-income">Annual Income</label>
+              <span class="mono" id="pred-income-val">$82k</span>
+            </div>
+            <input id="pred-income" type="range" min="10" max="150" value="82" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <label for="pred-score">Spending Score</label>
+              <span class="mono" id="pred-score-val">78 / 100</span>
+            </div>
+            <input id="pred-score" type="range" min="1" max="100" value="78" />
+          </div>
+
+          <div class="prediction-card" id="prediction-result"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header table-header">
+            <div>
+              <h2 class="panel-title">Customer Explorer</h2>
+              <p class="panel-sub" id="table-count">Showing 0 customers</p>
+            </div>
+            <input
+              id="table-search"
+              type="search"
+              class="search-input"
+              placeholder="Search ID, gender, or segment…"
+              aria-label="Search customers"
+            />
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-sort="id">ID</th>
+                  <th data-sort="gender">Gender</th>
+                  <th data-sort="age">Age</th>
+                  <th data-sort="income">Income</th>
+                  <th data-sort="score">Score</th>
+                  <th data-sort="label">Segment</th>
+                </tr>
+              </thead>
+              <tbody id="table-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Customer Segmentation Dashboard · Deterministic K-Means++</span>
+        <a
+          href="https://github.com/deependraxx/Customer-Segmentation"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="footer-link"
+        >
+          Source &amp; Notebook ↗
+        </a>
+      </div>
+    </footer>
+
+    <script src="./data/mall_customers.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
